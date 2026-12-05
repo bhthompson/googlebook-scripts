@@ -105,12 +105,21 @@ install_steam_x86_64() {
     libglx-mesa0:i386/trixie-backports mesa-vulkan-drivers:i386/trixie-backports \
     libgl1-mesa-dri:i386/trixie-backports
 
-  # Terminal shells have no D-Bus session bus, which Steam's runtime launcher needs.
+  # Wrap Debian's /usr/games/steam with a clean Vulkan ICD environment and a private D-Bus session.
   # /usr/local/bin comes before /usr/games in PATH, so "steam" picks up this wrapper.
   sudo tee /usr/local/bin/steam >/dev/null <<'EOF'
 #!/bin/sh
-# Start Steam (Debian's /usr/games/steam) with a D-Bus session bus.
-if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+# Start Steam (Debian's /usr/games/steam) with clean multi-arch Vulkan ICD discovery and a
+# private D-Bus session bus.
+# Desktop compositors (e.g. labwc) may export a single-arch virtio_icd.x86_64.json override,
+# which hides the 32-bit (i686) Venus ICD from 32-bit Steam/Proton processes.
+case "${VK_ICD_FILENAMES:-}:${VK_DRIVER_FILES:-}" in
+  *virtio_icd*) unset VK_ICD_FILENAMES VK_DRIVER_FILES ;;
+esac
+# Give Steam its own D-Bus session bus so steam-runtime-launcher-service works both in plain
+# Terminal shells (no session bus) and under desktop sessions with dbus-user-session.
+if command -v dbus-run-session >/dev/null 2>&1; then
+  unset DBUS_SESSION_BUS_ADDRESS
   exec dbus-run-session -- /usr/games/steam "$@"
 fi
 exec /usr/games/steam "$@"
@@ -216,8 +225,13 @@ if [ -d "$ROOTFS/usr" ] && ! mountpoint -q "$ROOTFS/home"; then
   mkdir -p "$ROOTFS/home" && sudo mount --bind /home "$ROOTFS/home"
 fi
 export STEAMOS=1 STEAM_RUNTIME=1
-# Steam's runtime launcher needs a D-Bus session bus, which Terminal shells don't have.
-if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
+# Host aarch64 Vulkan ICD overrides (e.g. from desktop compositors like labwc) cannot be loaded
+# by x86/x86-64 binaries inside FEX; let the RootFS Vulkan loader auto-discover its x86 ICDs.
+unset VK_ICD_FILENAMES VK_DRIVER_FILES
+# Give Steam its own D-Bus session bus so steam-runtime-launcher-service works both in plain
+# Terminal shells (no session bus) and under desktop sessions with dbus-user-session.
+if command -v dbus-run-session >/dev/null 2>&1; then
+  unset DBUS_SESSION_BUS_ADDRESS
   exec dbus-run-session -- FEXBash -c '/usr/games/steam "$@"' steam "$@"
 fi
 exec FEXBash -c '/usr/games/steam "$@"' steam "$@"
@@ -226,7 +240,7 @@ EOF
   # Same command on both architectures.
   sudo ln -sf steam-fex /usr/local/bin/steam
 
-  venus_check "FEXBash -c" "x86-64 (FEX)"
+  venus_check "env -u VK_ICD_FILENAMES -u VK_DRIVER_FILES FEXBash -c" "x86-64 (FEX)"
 }
 
 "install_steam_$ARCH"
